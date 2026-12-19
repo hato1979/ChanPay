@@ -1,0 +1,85 @@
+@page "/login/{Area}"
+@inject ApiClient Api
+@inject SessionState Session
+@inject NavigationManager Navigation
+
+<PageTitle>@(Title)へ入る - ChanPay</PageTitle>
+<section class="narrow">
+    <a class="back-link" href="/">← 入口にもどる</a>
+    <div class="hero small"><p class="eyebrow">本人確認</p><h1>@(Title)へ入る</h1></div>
+    <UiStatus Message="@message" IsError="@isError" IsUnknown="@isUnknown" />
+
+    @if (IsBank)
+    {
+        <fieldset class="segmented"><legend>利用者</legend>
+            <label><input type="radio" checked="@(mode == "admin")" @onchange='() => mode = "admin"' /> 管理者 admin</label>
+            <label><input type="radio" checked="@(mode == "account")" @onchange='() => mode = "account"' /> 銀行従業員</label>
+        </fieldset>
+    }
+
+    @if (!IsBank || mode == "account")
+    {
+        <label>イベントコード<input @bind="eventCode" autocomplete="off" /></label>
+        <label>@AccountNameLabel<input @bind="name" autocomplete="off" /></label>
+    }
+    else
+    {
+        <label>管理者名<input value="admin" disabled /></label>
+        <p class="hint">admin はイベントコードなしで利用します。</p>
+    }
+
+    <button class="primary large" disabled="@busy" @onclick="Submit">@(busy ? "確認しています…" : "入る")</button>
+</section>
+
+@code {
+    [Parameter] public string Area { get; set; } = "";
+    private string mode = "account";
+    private string eventCode = "";
+    private string name = "";
+    private string? message;
+    private bool isError, isUnknown;
+    private bool busy;
+    private bool IsBank => Area.Equals("bank", StringComparison.OrdinalIgnoreCase);
+    private string Title => IsBank ? "銀行" : "お店屋さん";
+    private string AccountNameLabel => IsBank ? "ニックネーム" : "屋号";
+
+    protected override void OnParametersSet() { if (IsBank) mode = "admin"; }
+
+    private async Task Submit()
+    {
+        message = null; isError = false;
+        var request = IsBank && mode == "admin"
+            ? new SessionRequest("admin", "admin")
+            : new SessionRequest("account", name.Trim(), eventCode.Trim());
+        if (request.Mode == "account" && (string.IsNullOrWhiteSpace(request.EventCode) || string.IsNullOrWhiteSpace(request.Name)))
+        { message = "イベントコードと名前の両方を入力してください。"; isError = true; return; }
+
+        busy = true;
+        var result = await Api.LoginAsync(request);
+        if (result.Outcome != ApiOutcome.Success || result.Value is null)
+        { message = result.Message; isError = result.Outcome != ApiOutcome.Success; busy = false; return; }
+
+        try
+        {
+            if (!await Api.CanStartSessionAsync(result.Value))
+            {
+                message = "別の利用者の未確定操作がこの端末に残っています。その利用者でログインして結果を確認してください。";
+                isError = true; isUnknown = true; await Api.DeleteSessionAsync(sessionOverride: result.Value); busy = false; return;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            message = "未確定操作を端末内で確認できないため、別の利用者にはログインしません。";
+            isError = true; isUnknown = true; await Api.DeleteSessionAsync(sessionOverride: result.Value); busy = false; return;
+        }
+        if (!await Session.SetAsync(result.Value)) { message = Session.LastError; isError = true; await Api.DeleteSessionAsync(sessionOverride: result.Value); busy = false; return; }
+        var principal = result.Value.Principal;
+        var invalid = IsBank
+            ? principal.Kind != "admin" && !(principal.Kind == "person" && principal.BankRole)
+            : principal.Kind != "business";
+        if (invalid)
+        { message = IsBank ? "この利用者は銀行機能を利用できません。" : "お店屋さんの法人口座で入ってください。"; isError = true; await Api.DeleteSessionAsync(); busy = false; return; }
+
+        Navigation.NavigateTo(IsBank ? "/bank" : "/store");
+    }
+}

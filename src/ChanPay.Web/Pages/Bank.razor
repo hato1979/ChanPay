@@ -1,0 +1,278 @@
+@page "/bank"
+@implements IAsyncDisposable
+@inject ApiClient Api
+@inject SessionState Session
+@inject BrowserInterop Browser
+@inject NavigationManager Navigation
+
+<PageTitle>銀行 - ChanPay</PageTitle>
+@if (!ready)
+{
+    <p class="empty">銀行の利用情報を確認しています…</p>
+}
+else if (!IsAuthorized)
+{
+    <div class="panel"><h1>銀行機能を利用できません</h1><p>admin、または銀行権限が有効な個人口座で入ってください。</p><a class="primary" href="/login/bank">銀行ログイン</a></div>
+}
+else
+{
+    <section class="page-heading bank-heading"><div><p class="eyebrow">銀行</p><h1>@(IsAdmin ? "管理者" : "銀行従業員")</h1><p>@EventLabel</p></div><button class="secondary" @onclick="EndAsync">利用終了</button></section>
+    <UiStatus Message="@message" IsError="@isError" IsUnknown="@isUnknown" />
+    @if (pending is not null && isUnknown)
+    {
+        <div class="unknown-actions"><p>未確定：@pending.Description</p><button class="primary" disabled="@busy" @onclick="CheckPending">結果を確認</button><button class="secondary" disabled="@(busy || !pendingCanRetry)" @onclick="RetryPending">同じ操作キーで再試行</button></div>
+    }
+
+    <nav class="tabs bank-tabs">
+        <button class="@(tab == "home" ? "active" : "")" @onclick='() => tab = "home"'>口座</button>
+        <button class="@(tab == "open" ? "active" : "")" @onclick="OpenNewAccount">口座開設</button>
+        <button class="@(tab == "reversal" ? "active" : "")" @onclick="OpenReversals">取引の取消</button>
+        @if (IsAdmin) { <button class="@(tab == "events" ? "active" : "")" @onclick="OpenEvents">イベント</button> }
+    </nav>
+
+    @if (IsAdmin && tab == "events")
+    {
+        <section class="panel flow bank-grid-wide"><h2>イベントを作る・選ぶ</h2>
+            <label>新しいイベントコード<input @bind="newEventCode" /></label><button class="primary" disabled="@busy" @onclick="CreateEvent">イベントを作成</button>
+            <div class="event-list">@foreach (var item in events) { <button class="event-choice @(selectedEvent?.EventId == item.EventId ? "selected" : "")" @onclick="() => SelectEvent(item)"><strong>@item.Code</strong><small>@item.EventId</small></button> }</div>
+            @if (eventCursor is not null) { <button class="secondary" disabled="@busy" @onclick="LoadEventsMore">さらにイベントを読み込む</button> }
+        </section>
+    }
+    else if (selectedEvent is null)
+    {
+        <section class="panel"><h2>イベントを選んでください</h2><p>admin はイベント画面でイベントコードを作るか選びます。</p><button class="primary" @onclick="OpenEvents">イベント画面へ</button></section>
+    }
+    else if (tab == "open")
+    {
+        <section class="panel flow bank-grid-wide"><h2>口座開設</h2>
+            <div class="radio-row"><label><input type="radio" checked="@(accountKind == "person")" @onchange='() => { accountKind = "person"; accountConfirm = false; }' /> 個人（3,000ポイント）</label><label><input type="radio" checked="@(accountKind == "business")" @onchange='() => { accountKind = "business"; accountConfirm = false; }' /> 法人（0ポイント）</label></div>
+            <label>@(accountKind == "person" ? "ニックネーム" : "屋号")<input @bind="newAccountName" @bind:after='() => accountConfirm = false' /></label>
+            @if (accountKind == "person") { <label class="check"><input type="checkbox" @bind="newBankRole" @bind:after='() => accountConfirm = false' /> 銀行従業員の権限をつける</label> }
+            <button class="primary" @onclick="PrepareAccount">開設内容を確認</button>
+        </section>
+        @if (accountConfirm)
+        {
+            <section class="confirm-card bank-grid-wide"><p class="eyebrow">開設前の確認</p><h2>@newAccountName</h2><dl><dt>種別</dt><dd>@(accountKind == "person" ? "個人" : "法人")</dd><dt>初期残高</dt><dd>@(accountKind == "person" ? "3,000 ポイント" : "0 ポイント")</dd><dt>銀行権限</dt><dd>@((accountKind == "person" && newBankRole) ? "あり" : "なし")</dd></dl><button class="primary large" disabled="@busy" @onclick="CreateAccount">口座を開設</button></section>
+        }
+        @if (createdAccount is not null)
+        {
+            <section class="success-card bank-grid-wide"><h2>口座を開設しました</h2><p>口座番号：<strong>@createdAccount.Number</strong></p><p>名前：@createdAccount.Name</p>@if (createdAccount.Kind == "person") { <p>カードPDFの取得に失敗しても、口座は開設済みです。下のボタンで再表示できます。</p><button class="primary" @onclick="() => ShowCard(createdAccount.Number)">カードPDFを表示</button> }</section>
+        }
+    }
+    else if (tab == "reversal")
+    {
+        <section class="panel bank-grid-wide"><h2>取消できる取引</h2><p>決済と給与振込だけを取消できます。取消自体、預入、払戻、開設、取消済みは選べません。</p>
+            <div class="reversal-list">@foreach (var item in eventHistory.Where(t => t.Kind is "payment" or "salary")) { <button class="transaction-choice" disabled="@item.Reversed" @onclick="() => SelectReversal(item)"><strong>@InputValidation.TransactionName(item.Kind)</strong><span>@FormatDate(item.OccurredAt)</span><span>@item.Source?.Name → @item.Destination?.Name</span><b>@InputValidation.FormatPoints(item.Amount)</b>@if (item.Reversed) { <small>取消済み</small> }</button> }</div>
+            @if (eventHistoryCursor is not null) { <button class="secondary" disabled="@historyLoading" @onclick="LoadEventHistoryMore">さらに取引を読み込む</button> }
+        </section>
+        @if (reversalTarget is not null)
+        {
+            <section class="confirm-card bank-grid-wide"><h2>取消の確認</h2><p>受取側の残高が不足していても、支払元に金額の全額を戻します。</p><dl><dt>元の種別</dt><dd>@InputValidation.TransactionName(reversalTarget.Kind)</dd><dt>支払元</dt><dd>@reversalTarget.Source?.Name（@reversalTarget.Source?.Number）</dd><dt>受取先</dt><dd>@reversalTarget.Destination?.Name（@reversalTarget.Destination?.Number）</dd><dt>戻す金額</dt><dd class="confirm-amount">@InputValidation.FormatPoints(reversalTarget.Amount)</dd></dl><button class="danger large" disabled="@busy" @onclick="Reverse">この取引を取り消す</button></section>
+        }
+    }
+    else
+    {
+        <section class="panel bank-left">
+            <h2>口座検索</h2><div class="search-row"><label>口座番号<input maxlength="3" inputmode="numeric" @bind="searchNumber" /></label><label>名前<input @bind="searchName" /></label><button class="secondary" disabled="@busy" @onclick="SearchAccounts">検索</button></div>
+            <div class="account-list">@foreach (var item in accounts) { <button class="@(selectedAccount?.Number == item.Number ? "selected" : "")" @onclick="() => SelectAccount(item.Number)"><span class="account-number">@item.Number</span><span><strong>@item.Name</strong><small>@(item.Kind == "person" ? "個人" : "法人")</small></span><b>@InputValidation.FormatPoints(item.Balance)</b></button> }</div>
+            @if (accountCursor is not null) { <button class="secondary" disabled="@busy" @onclick="LoadAccountsMore">さらに口座を読み込む</button> }
+        </section>
+        <section class="panel bank-right">
+            @if (selectedAccount is null) { <h2>口座を選んでください</h2><p>口座から入出金・権限・カード・履歴を操作できます。</p> }
+            else
+            {
+                <div class="account-title"><div><p class="eyebrow">口座 @selectedAccount.Number</p><h2>@selectedAccount.Name</h2><span>@(selectedAccount.Kind == "person" ? "個人" : "法人")</span></div><strong>@InputValidation.FormatPoints(selectedAccount.Balance)</strong></div>
+                <div class="bank-operations">
+                    <section class="mini-panel"><h3>模擬現金の預入・払戻</h3><div class="radio-row"><label><input type="radio" checked="@(cashKind == "deposit")" @onchange='() => { cashKind = "deposit"; cashConfirm = false; }' /> 預入</label><label><input type="radio" checked="@(cashKind == "withdrawal")" @onchange='() => { cashKind = "withdrawal"; cashConfirm = false; }' /> 払戻</label></div><label>ポイント<input inputmode="numeric" @bind="cashAmount" @bind:after='() => cashConfirm = false' /></label><button class="primary" @onclick="PrepareCash">確認する</button>
+                        @if (cashConfirm) { <div class="inline-confirm"><strong>@(cashKind == "deposit" ? "預入" : "払戻")の確認</strong><p>@selectedAccount.Name（@selectedAccount.Number）</p><p class="confirm-amount">@InputValidation.FormatPoints(cashAmount)</p><button class="primary" disabled="@busy" @onclick="DoCash">確定する</button></div> }
+                    </section>
+                    @if (selectedAccount.Kind == "person")
+                    {
+                        <section class="mini-panel"><h3>銀行権限とカード</h3><p>現在：<strong>@((selectedAccount.BankRole == true) ? "銀行権限あり" : "権限なし")</strong></p><button class="secondary" disabled="@busy" @onclick="ToggleRole">@(selectedAccount.BankRole == true ? "権限を外す" : "権限を付ける")</button><button class="secondary" disabled="@busy" @onclick="() => ShowCard(selectedAccount.Number)">カードPDFを再発行</button><p class="hint">再発行しても前のカードは無効になりません。名前は変更できません。</p></section>
+                    }
+                </div>
+                <section class="history-panel"><h3>取引履歴</h3><TransactionList Items="@accountHistory" Loading="@historyLoading" />@if (accountHistoryCursor is not null) { <button class="secondary" disabled="@historyLoading" @onclick="LoadAccountHistoryMore">さらに読み込む</button> }</section>
+            }
+        </section>
+    }
+    <section class="panel pdf-panel" hidden="@(!pdfVisible)"><h2>カードPDF</h2><UiStatus Message="@pdfMessage" IsError="true" /><iframe id="card-pdf" title="口座カードPDF"></iframe><button class="secondary" @onclick="ClosePdf">閉じる</button></section>
+}
+
+@code {
+    private bool ready, busy, isError, isUnknown, accountConfirm, cashConfirm, pdfVisible, historyLoading, pendingCanRetry = true;
+    private bool newBankRole;
+    private string? message, pdfMessage, accountHistoryCursor, eventCursor, accountCursor, eventHistoryCursor;
+    private string searchNumber = "", searchName = "", appliedSearchNumber = "", appliedSearchName = "", newEventCode = "", newAccountName = "", cashAmount = "";
+    private bool accountSearchActive;
+    private string tab = "home", accountKind = "person", cashKind = "deposit";
+    private EventItem? selectedEvent;
+    private AccountResponse? selectedAccount, createdAccount;
+    private TransactionResponse? reversalTarget;
+    private PendingOperation? pending;
+    private List<EventItem> events = [];
+    private List<AccountResponse> accounts = [];
+    private List<TransactionResponse> accountHistory = [], eventHistory = [];
+
+    private bool IsAdmin => Session.Current?.Principal.Kind == "admin";
+    private bool IsAuthorized => IsAdmin || Session.Current?.Principal is { Kind: "person", BankRole: true };
+    private string EventLabel => selectedEvent is null ? (IsAdmin ? "イベント未選択" : "所属イベント") : $"イベント：{selectedEvent.Code}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Session.RestoreAsync(); ready = true;
+        if (!IsAuthorized) return;
+        try { pending = await Api.GetPendingForCurrentAsync(); }
+        catch (InvalidOperationException) { isUnknown = true; isError = true; message = "未確定操作を端末内で確認できません。新しい操作は開始しないでください。"; }
+        if (pending is not null) { isUnknown = true; isError = true; message = "前回の操作結果が未確定です。新しい操作をせず、結果を確認してください。"; }
+        if (IsAdmin) await LoadEvents();
+        else if (Session.Current!.Principal.EventId is { } id) await SelectEvent(new EventItem(id, "所属イベント"));
+    }
+
+    private async Task LoadEvents()
+    {
+        events.Clear(); eventCursor = null;
+        await LoadEventsMore();
+    }
+    private async Task LoadEventsMore()
+    {
+        busy = true;
+        var result = await Api.GetPageAsync<EventItem>("events", eventCursor);
+        busy = false;
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null) { events.AddRange(result.Value.Items); eventCursor = result.Value.NextCursor; }
+        else ShowResult(result);
+    }
+    private async Task OpenEvents() { tab = "events"; await LoadEvents(); }
+    private async Task SelectEvent(EventItem item)
+    {
+        selectedEvent = item; tab = "home"; selectedAccount = null; createdAccount = null; reversalTarget = null;
+        accounts.Clear(); accountCursor = null; accountSearchActive = false; await LoadAccountsMore();
+    }
+    private async Task LoadAccounts()
+    {
+        accounts.Clear(); accountCursor = null; accountSearchActive = false;
+        await LoadAccountsMore();
+    }
+    private async Task LoadAccountsMore()
+    {
+        if (accountSearchActive) { await SearchAccountsMore(); return; }
+        if (selectedEvent is null) return;
+        busy = true;
+        var result = await Api.GetPageAsync<AccountResponse>($"events/{selectedEvent.EventId}/accounts", accountCursor);
+        busy = false;
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null) { accounts.AddRange(result.Value.Items); accountCursor = result.Value.NextCursor; }
+        else ShowResult(result);
+    }
+    private async Task CreateEvent()
+    {
+        if (string.IsNullOrWhiteSpace(newEventCode)) { Error("イベントコードを入力してください。"); return; }
+        busy = true; var result = await Api.MutateAsync<EventItem>("events", new CreateEventRequest(newEventCode.Trim()), "イベントコードを作成"); busy = false; pending = await Api.GetPendingForCurrentAsync(); ShowResult(result);
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null) { newEventCode = ""; await LoadEvents(); await SelectEvent(result.Value); }
+    }
+    private void OpenNewAccount() { tab = "open"; accountConfirm = false; createdAccount = null; }
+    private void PrepareAccount() { if (string.IsNullOrWhiteSpace(newAccountName)) Error("名前を入力してください。"); else { accountConfirm = true; message = null; } }
+    private async Task CreateAccount()
+    {
+        accountConfirm = false; busy = true;
+        var result = await Api.MutateAsync<AccountResponse>($"events/{selectedEvent!.EventId}/accounts", new CreateAccountRequest(accountKind, newAccountName.Trim(), accountKind == "person" && newBankRole), "新しい口座を開設");
+        busy = false; pending = await Api.GetPendingForCurrentAsync(); ShowResult(result);
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null)
+        {
+            createdAccount = result.Value; newAccountName = ""; await LoadAccounts();
+            if (createdAccount.Kind == "person") await ShowCard(createdAccount.Number);
+        }
+    }
+    private async Task SearchAccounts()
+    {
+        if (!string.IsNullOrWhiteSpace(searchNumber) && !InputValidation.IsAccountNumber(searchNumber)) { Error("検索する口座番号は3桁で入力してください。"); return; }
+        accountSearchActive = true;
+        appliedSearchNumber = searchNumber.Trim(); appliedSearchName = searchName.Trim();
+        accounts.Clear(); accountCursor = null;
+        await SearchAccountsMore();
+    }
+    private async Task SearchAccountsMore()
+    {
+        if (selectedEvent is null) return;
+        busy = true;
+        var result = await Api.PostAsync<Page<AccountResponse>>($"events/{selectedEvent.EventId}/account-search", new { number = string.IsNullOrWhiteSpace(appliedSearchNumber) ? null : appliedSearchNumber, name = string.IsNullOrWhiteSpace(appliedSearchName) ? null : appliedSearchName, cursor = accountCursor });
+        busy = false;
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null) { accounts.AddRange(result.Value.Items); accountCursor = result.Value.NextCursor; }
+        else ShowResult(result);
+    }
+    private async Task SelectAccount(string number)
+    {
+        var result = await Api.GetAsync<AccountResponse>($"events/{selectedEvent!.EventId}/accounts/{number}");
+        if (result.Outcome == ApiOutcome.Success) { selectedAccount = result.Value; cashConfirm = false; accountHistory.Clear(); accountHistoryCursor = null; await LoadAccountHistoryMore(); } else ShowResult(result);
+    }
+    private void PrepareCash() { if (!InputValidation.IsPositiveAmount(cashAmount)) Error("金額は1以上の整数で入力してください。"); else { cashConfirm = true; message = null; } }
+    private async Task DoCash()
+    {
+        cashConfirm = false; busy = true;
+        var result = await Api.MutateAsync<CashResult>($"events/{selectedEvent!.EventId}/cash-operations", new CashRequest(selectedAccount!.Number, cashKind, cashAmount), $"{selectedAccount.Name}（{selectedAccount.Number}）へ{InputValidation.FormatPoints(cashAmount)}を{(cashKind == "deposit" ? "預入" : "払戻")}");
+        busy = false; pending = await Api.GetPendingForCurrentAsync(); ShowResult(result);
+        if (result.Outcome == ApiOutcome.Success) { await SelectAccount(selectedAccount!.Number); cashAmount = ""; }
+    }
+    private async Task ToggleRole()
+    {
+        var enabled = selectedAccount!.BankRole != true; busy = true;
+        var result = await Api.PatchAsync<BankRoleResult>($"events/{selectedEvent!.EventId}/accounts/{selectedAccount.Number}/bank-role", new BankRoleRequest(enabled), $"{selectedAccount.Name}の銀行権限を{(enabled ? "有効" : "無効")}にする");
+        busy = false; pending = await Api.GetPendingForCurrentAsync(); ShowResult(result);
+        if (result.Outcome == ApiOutcome.Success) await SelectAccount(selectedAccount.Number);
+    }
+    private async Task ShowCard(string number)
+    {
+        pdfVisible = true; pdfMessage = "PDFを取得しています…";
+        var result = await Api.GetPdfAsync($"events/{selectedEvent!.EventId}/accounts/{number}/card");
+        if (result.Outcome != ApiOutcome.Success || result.Value is null) pdfMessage = result.Message;
+        else pdfMessage = await Browser.ShowPdfAsync(result.Value, "card-pdf");
+    }
+    private async Task ClosePdf() { var error = await Browser.ClearPdfAsync("card-pdf"); if (error is not null) pdfMessage = error; else { pdfVisible = false; pdfMessage = null; } }
+    private async Task OpenReversals()
+    {
+        tab = "reversal"; reversalTarget = null; eventHistory.Clear(); eventHistoryCursor = null;
+        await LoadEventHistoryMore();
+    }
+    private async Task LoadEventHistoryMore()
+    {
+        if (selectedEvent is null) return;
+        historyLoading = true;
+        var result = await Api.GetPageAsync<TransactionResponse>($"events/{selectedEvent.EventId}/transactions", eventHistoryCursor);
+        historyLoading = false;
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null) { eventHistory.AddRange(result.Value.Items); eventHistoryCursor = result.Value.NextCursor; }
+        else ShowResult(result);
+    }
+    private void SelectReversal(TransactionResponse item) { reversalTarget = item; message = null; }
+    private async Task Reverse()
+    {
+        busy = true;
+        var result = await Api.MutateAsync<ReversalResult>($"events/{selectedEvent!.EventId}/transactions/{reversalTarget!.Id}/reversal", new { }, $"{InputValidation.TransactionName(reversalTarget.Kind)} {InputValidation.FormatPoints(reversalTarget.Amount)} を取消");
+        busy = false; pending = await Api.GetPendingForCurrentAsync(); ShowResult(result);
+        if (result.Outcome == ApiOutcome.Success) { reversalTarget = null; await OpenReversals(); await LoadAccounts(); }
+    }
+    private async Task LoadAccountHistoryMore()
+    {
+        if (selectedAccount is null) return; historyLoading = true;
+        var result = await Api.GetPageAsync<TransactionResponse>($"events/{selectedEvent!.EventId}/accounts/{selectedAccount.Number}/transactions", accountHistoryCursor);
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null) { accountHistory.AddRange(result.Value.Items); accountHistoryCursor = result.Value.NextCursor; } else ShowResult(result);
+        historyLoading = false;
+    }
+    private async Task CheckPending()
+    {
+        if (pending is null) return;
+        busy = true; var result = await Api.CheckOperationAsync<System.Text.Json.JsonElement>(pending.Key); busy = false;
+        pending = await Api.GetPendingForCurrentAsync(); ShowResult(result);
+        if (result.Outcome == ApiOutcome.Success) await LoadAccounts();
+    }
+    private async Task RetryPending() { busy = true; var result = await Api.RetryPendingAsync<System.Text.Json.JsonElement>(); busy = false; pending = await Api.GetPendingForCurrentAsync(); ShowResult(result); if (result.Outcome == ApiOutcome.Success) await LoadAccounts(); }
+    private async Task EndAsync()
+    {
+        if (pending is not null) { Error("未確定の操作があります。結果を確認してから終了してください。"); return; }
+        await Browser.StopQrAsync(); await Api.DeleteSessionAsync(); await Browser.ClearPdfAsync("card-pdf"); Navigation.NavigateTo("/");
+    }
+    private void ShowResult<T>(ApiResult<T> result) { pendingCanRetry = result.CanRetry; if (result.Outcome == ApiOutcome.Success) { message = result.Message ?? "操作が完了しました。"; isError = false; isUnknown = false; } else { message = result.Message; isError = true; isUnknown = result.Outcome == ApiOutcome.Unknown; } }
+    private void Error(string value) { message = value; isError = true; isUnknown = false; }
+    private static string FormatDate(string value) => DateTime.TryParse(value, out var date) ? date.ToLocalTime().ToString("yyyy/MM/dd HH:mm") : value;
+    public async ValueTask DisposeAsync() { await Browser.StopQrAsync(); await Browser.ClearPdfAsync("card-pdf"); }
+    private sealed record BankRoleResult(string Number, bool BankRole);
+}
+
+

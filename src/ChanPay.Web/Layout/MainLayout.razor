@@ -1,0 +1,11 @@
+﻿@inherits LayoutComponentBase
+@inject SessionState Session
+
+<header class="app-header">
+    <a class="brand" href="/">ChanPay <span>チャンペイ</span></a>
+    @if (Session.Current is not null)
+    {
+        <span class="session-label">利用中：@(Session.Current.Principal.Number ?? "admin")</span>
+    }
+</header>
+<main class="app-main">@Body</main>

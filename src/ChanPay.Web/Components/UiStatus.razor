@@ -1,0 +1,15 @@
+@if (!string.IsNullOrWhiteSpace(Message))
+{
+    <div class="notice @CssClass" role="@(IsError ? "alert" : "status")">
+        <strong>@Title</strong>
+        <span>@Message</span>
+    </div>
+}
+
+@code {
+    [Parameter] public string? Message { get; set; }
+    [Parameter] public bool IsError { get; set; }
+    [Parameter] public bool IsUnknown { get; set; }
+    private string Title => IsUnknown ? "結果不明：" : IsError ? "確認：" : "";
+    private string CssClass => IsUnknown ? "unknown" : IsError ? "error" : "success";
+}

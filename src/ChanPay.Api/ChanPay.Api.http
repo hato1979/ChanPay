@@ -1,0 +1,134 @@
+@baseUrl = http://localhost:7071
+@eventId = replace-with-event-id
+@eventCode = SUMMER2026
+@session = replace-with-session-token
+@idempotencyKey = {{$guid}}
+
+### ログイン
+POST {{baseUrl}}/api/v1/sessions
+Content-Type: application/json
+
+{"mode":"admin","name":"admin"}
+
+### イベント作成
+POST {{baseUrl}}/api/v1/events
+Authorization: Bearer {{session}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{"code":"{{eventCode}}"}
+
+### イベント一覧
+GET {{baseUrl}}/api/v1/events?pageSize=20
+Authorization: Bearer {{session}}
+
+### 個人口座の開設
+POST {{baseUrl}}/api/v1/events/{{eventId}}/accounts
+Authorization: Bearer {{session}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{"kind":"person","name":"あおい","bankRole":false}
+
+### 法人口座の開設
+POST {{baseUrl}}/api/v1/events/{{eventId}}/accounts
+Authorization: Bearer {{session}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{"kind":"business","name":"あおい商店","bankRole":false}
+
+### 口座一覧
+GET {{baseUrl}}/api/v1/events/{{eventId}}/accounts?pageSize=20
+Authorization: Bearer {{session}}
+
+### 口座検索
+POST {{baseUrl}}/api/v1/events/{{eventId}}/account-search
+Authorization: Bearer {{session}}
+Content-Type: application/json
+
+{"number":"101","name":null,"cursor":null}
+
+### 口座照会
+GET {{baseUrl}}/api/v1/events/{{eventId}}/accounts/101
+Authorization: Bearer {{session}}
+
+### 銀行権限変更
+PATCH {{baseUrl}}/api/v1/events/{{eventId}}/accounts/101/bank-role
+Authorization: Bearer {{session}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{"enabled":true}
+
+### 口座カードPDF
+GET {{baseUrl}}/api/v1/events/{{eventId}}/accounts/101/card
+Authorization: Bearer {{session}}
+
+### 決済先確認
+POST {{baseUrl}}/api/v1/events/{{eventId}}/payment-target
+Authorization: Bearer {{session}}
+Content-Type: application/json
+
+{"eventCode":"{{eventCode}}","nickname":"あおい"}
+
+### 給与振込先確認
+GET {{baseUrl}}/api/v1/events/{{eventId}}/salary-target/101
+Authorization: Bearer {{session}}
+
+### 決済
+POST {{baseUrl}}/api/v1/events/{{eventId}}/payments
+Authorization: Bearer {{session}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{"eventCode":"{{eventCode}}","nickname":"あおい","amount":"100"}
+
+### 給与振込
+POST {{baseUrl}}/api/v1/events/{{eventId}}/salaries
+Authorization: Bearer {{session}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{"destinationNumber":"101","amount":"100"}
+
+### 現金預入
+POST {{baseUrl}}/api/v1/events/{{eventId}}/cash-operations
+Authorization: Bearer {{session}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{"number":"101","kind":"deposit","amount":"100"}
+
+### 現金払い戻し
+POST {{baseUrl}}/api/v1/events/{{eventId}}/cash-operations
+Authorization: Bearer {{session}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{"number":"101","kind":"withdrawal","amount":"100"}
+
+### 取引一覧
+GET {{baseUrl}}/api/v1/events/{{eventId}}/transactions?pageSize=20
+Authorization: Bearer {{session}}
+
+### 口座履歴
+GET {{baseUrl}}/api/v1/events/{{eventId}}/accounts/101/transactions?pageSize=20
+Authorization: Bearer {{session}}
+
+### 取引取消
+POST {{baseUrl}}/api/v1/events/{{eventId}}/transactions/replace-with-transaction-id/reversal
+Authorization: Bearer {{session}}
+Idempotency-Key: {{idempotencyKey}}
+Content-Type: application/json
+
+{}
+
+### 操作結果照会
+GET {{baseUrl}}/api/v1/operations/current
+Authorization: Bearer {{session}}
+Idempotency-Key: {{idempotencyKey}}
+
+### ログアウト
+DELETE {{baseUrl}}/api/v1/sessions/current
+Authorization: Bearer {{session}}

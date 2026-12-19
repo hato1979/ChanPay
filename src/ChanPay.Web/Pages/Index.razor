@@ -1,0 +1,34 @@
+@page "/"
+@inject SessionState Session
+@inject NavigationManager Navigation
+
+<PageTitle>ChanPay 入口</PageTitle>
+<section class="hero">
+    <p class="eyebrow">お店屋さんイベントのポイント</p>
+    <h1>どちらを使いますか？</h1>
+    <p>大きなボタンから、つかう画面をえらんでください。</p>
+</section>
+
+<div class="entry-grid">
+    <a class="entry-card shop" href="/login/store"><span class="entry-icon">店</span><strong>お店屋さん</strong><small>決済・給与・お店の履歴</small></a>
+    <a class="entry-card bank" href="/login/bank"><span class="entry-icon">銀</span><strong>銀行</strong><small>口座・預入・払戻・取消</small></a>
+    <a class="entry-card kiosk" href="/kiosk"><span class="entry-icon">K</span><strong>Kiosk</strong><small>カードやニックネームで照会</small></a>
+</div>
+
+@if (Session.Current is not null)
+{
+    <div class="panel compact">
+        <h2>前回の利用が残っています</h2>
+        <p>利用中の情報を残したまま画面を選べません。まず終了してください。</p>
+        <div class="actions">
+            <button class="primary" @onclick="Continue">前回の画面へ</button>
+            <button class="secondary" @onclick="End">利用を終了する</button>
+        </div>
+    </div>
+}
+
+@code {
+    protected override async Task OnInitializedAsync() => await Session.RestoreAsync();
+    private void Continue() => Navigation.NavigateTo(Session.Current?.Principal.Kind == "admin" || Session.Current?.Principal.BankRole == true ? "/bank" : Session.Current?.Principal.Kind == "business" ? "/store" : "/kiosk/view");
+    private async Task End() { await Session.ClearAsync(); }
+}

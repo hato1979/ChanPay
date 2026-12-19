@@ -1,0 +1,13 @@
+{
+  "profiles": {
+    "ChanPay.StaticHost": {
+      "commandName": "Project",
+      "commandLineArgs": "--port 7072",
+      "launchBrowser": false,
+      "environmentVariables": {
+        "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
+        "AzureWebJobsStorage": "UseDevelopmentStorage=true"
+      }
+    }
+  }
+}

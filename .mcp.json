@@ -1,0 +1,25 @@
+{
+  "servers": {
+    "microsoft-learn": {
+      "type": "http",
+      "url": "https://learn.microsoft.com/api/mcp"
+    },
+    "bicep": {
+      "type": "stdio",
+      "command": "dnx",
+      "args": [
+        "Azure.Bicep.McpServer@0.50.24",
+        "--yes"
+      ]
+    },
+    "fluent-ui-blazor": {
+      "type": "stdio",
+      "command": "dnx",
+      "args": [
+        "Microsoft.FluentUI.AspNetCore.McpServer@5.1.0",
+        "--yes",
+        "--allow-roll-forward"
+      ]
+    }
+  }
+}

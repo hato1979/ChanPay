@@ -1,0 +1,169 @@
+@page "/kiosk"
+@page "/kiosk/view"
+@implements IAsyncDisposable
+@inject ApiClient Api
+@inject SessionState Session
+@inject BrowserInterop Browser
+@inject NavigationManager Navigation
+
+<PageTitle>Kiosk - ChanPay</PageTitle>
+<section class="kiosk-shell">
+    @if (!ready)
+    {
+        <p class="empty">利用情報を確認しています…</p>
+    }
+    else if (!signedIn)
+    {
+        <div class="hero small"><p class="eyebrow">Kiosk</p><h1>残高と履歴を見る</h1><p>カードのQRコードか、ニックネームで入れます。</p></div>
+        <UiStatus Message="@message" IsError="@isError" IsUnknown="@isUnknown" />
+        <video id="kiosk-qr-video" class="qr-video" playsinline muted></video>
+        <div class="actions"><button class="primary large" disabled="@(cameraOn || busy)" @onclick="StartCamera">QRコードを読む</button><button class="secondary" disabled="@busy" @onclick="StopCamera">カメラを止める</button></div>
+        <div class="divider">または手入力</div>
+        <div class="kiosk-form">
+            <label>イベントコード<input @bind="eventCode" @bind:event="oninput" @bind:after="ChangedIdentityManually" autocomplete="off" /></label>
+            <label>ニックネーム<input @bind="nickname" @bind:event="oninput" @bind:after="ChangedIdentityManually" autocomplete="off" /></label>
+            <button class="primary large" disabled="@busy" @onclick="LoginManual">見る</button>
+        </div>
+    }
+    else
+    {
+        <div class="kiosk-account">
+            <p class="eyebrow">こんにちは</p><h1>@account?.Name</h1><p>口座 @(account?.Number)</p>
+            <div class="balance-card"><span>いまの残高</span><strong>@InputValidation.FormatPoints(account?.Balance)</strong></div>
+        </div>
+        <UiStatus Message="@message" IsError="@isError" IsUnknown="@isUnknown" />
+        <section class="panel"><h2>すべての取引履歴</h2><TransactionList Items="@history" Loading="@historyLoading" />
+            @if (nextCursor is not null) { <button class="secondary" disabled="@historyLoading" @onclick="LoadMore">さらに読み込む</button> }
+        </section>
+        <button class="primary kiosk-end" @onclick="EndAsync">利用終了（情報を消す）</button>
+    }
+</section>
+
+@code {
+    private bool ready, signedIn, busy, cameraOn, isError, isUnknown, historyLoading;
+    private int cameraVersion;
+    private string eventCode = "", nickname = "";
+    private string? message, nextCursor;
+    private AccountResponse? account;
+    private List<TransactionResponse> history = [];
+    private DotNetObjectReference<Kiosk>? qrReference;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Session.RestoreAsync();
+        signedIn = Session.Current?.Principal.Kind == "person";
+        ready = true;
+        if (signedIn) await LoadAccount();
+    }
+
+    private async Task ChangedIdentityManually() { if (cameraOn) await StopCamera(); }
+
+    private async Task LoginManual()
+    {
+        if (busy) return;
+        if (string.IsNullOrWhiteSpace(eventCode) || string.IsNullOrWhiteSpace(nickname)) { Error("イベントコードとニックネームを入力してください。"); return; }
+        busy = true;
+        cameraVersion++;
+        try
+        {
+            var cameraError = await Browser.StopQrAsync();
+            cameraOn = false;
+            if (cameraError is not null) { Error(cameraError); return; }
+            await LoginCore(new SessionRequest("account", nickname.Trim(), eventCode.Trim()));
+        }
+        finally { busy = false; }
+    }
+
+    private async Task Login(SessionRequest request)
+    {
+        if (busy) return;
+        busy = true;
+        try { await LoginCore(request); }
+        finally { busy = false; }
+    }
+
+    private async Task LoginCore(SessionRequest request)
+    {
+        message = null;
+        var result = await Api.LoginAsync(request);
+        if (result.Outcome != ApiOutcome.Success || result.Value is null) { Result(result); return; }
+        try
+        {
+            var existingOperation = await Api.GetPendingAsync();
+            if (existingOperation is not null)
+            {
+                await Api.DeleteSessionAsync(sessionOverride: result.Value);
+                Error("未確定の操作がこの端末に残っています。元の店舗または銀行画面でログインして結果を確認してください。"); isUnknown = true; return;
+            }
+            if (!await Api.CanStartSessionAsync(result.Value))
+            {
+                await Api.DeleteSessionAsync(sessionOverride: result.Value);
+                Error("未確定の操作があるため、別の利用者にはログインしません。"); isUnknown = true; return;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            await Api.DeleteSessionAsync(sessionOverride: result.Value);
+            Error("未確定操作を端末内で確認できないため、別の利用者にはログインしません。"); isUnknown = true; return;
+        }
+        if (!await Session.SetAsync(result.Value)) { var storageError = Session.LastError ?? "利用情報を端末内に保存できませんでした。"; await Api.DeleteSessionAsync(sessionOverride: result.Value); Error(storageError); return; }
+        if (result.Value.Principal.Kind != "person")
+        { Error("個人口座のカードまたはニックネームで入ってください。"); await Api.DeleteSessionAsync(); return; }
+        signedIn = true; eventCode = nickname = string.Empty;
+        await LoadAccount();
+    }
+
+    private async Task StartCamera()
+    {
+        var version = ++cameraVersion;
+        cameraOn = true;
+        qrReference ??= DotNetObjectReference.Create(this);
+        var error = await Browser.StartQrAsync("kiosk-qr-video", qrReference, version);
+        if (version != cameraVersion) return;
+        if (error is not null) { cameraOn = false; Error(error); } else message = null;
+    }
+    private async Task StopCamera() { var version = ++cameraVersion; var error = await Browser.StopQrAsync(); if (version == cameraVersion) cameraOn = false; if (error is not null) Error(error); }
+    [JSInvokable]
+    public async Task OnQrScanned(string text, int version)
+    {
+        if (version != cameraVersion) return;
+        cameraVersion++;
+        cameraOn = false;
+        try { var identity = InputValidation.ParseQr(text); await Login(new SessionRequest("account", identity.Nickname, identity.EventCode)); }
+        catch (JsonException) { Error("QRコードの形式を読み取れません。カードを確認するか、手入力を使ってください。"); }
+        StateHasChanged();
+    }
+    [JSInvokable] public void OnQrFailed(string error, int version) { if (version != cameraVersion) return; cameraVersion++; cameraOn = false; Error(error); StateHasChanged(); }
+
+    private async Task LoadAccount()
+    {
+        var p = Session.Current?.Principal;
+        if (p?.EventId is null || p.Number is null) { Error("利用情報を確認できません。利用を終了してください。"); return; }
+        var result = await Api.GetAsync<AccountResponse>($"events/{p.EventId}/accounts/{p.Number}");
+        if (result.Outcome == ApiOutcome.Success) { account = result.Value; await LoadMore(); } else Result(result);
+    }
+    private async Task LoadMore()
+    {
+        if (Session.Current?.Principal is not { } p || p.EventId is null || p.Number is null) return;
+        historyLoading = true;
+        var result = await Api.GetPageAsync<TransactionResponse>($"events/{p.EventId}/accounts/{p.Number}/transactions", nextCursor);
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null) { history.AddRange(result.Value.Items); nextCursor = result.Value.NextCursor; message = null; } else Result(result);
+        historyLoading = false;
+    }
+
+    private async Task EndAsync()
+    {
+        cameraVersion++;
+        var cameraError = await Browser.StopQrAsync();
+        cameraOn = false;
+        await Api.DeleteSessionAsync();
+        var sessionStorageError = Session.LastError;
+        account = null; history.Clear(); eventCode = nickname = string.Empty; nextCursor = null;
+        var cleanupError = cameraError ?? sessionStorageError;
+        message = cleanupError is null ? "利用を終了し、端末上の情報を消しました。" : $"表示中の情報は消しましたが、{cleanupError}";
+        isError = cleanupError is not null; isUnknown = false; signedIn = false;
+    }
+    private void Result<T>(ApiResult<T> result) { message = result.Message; isError = result.Outcome != ApiOutcome.Success; isUnknown = result.Outcome == ApiOutcome.Unknown; }
+    private void Error(string value) { message = value; isError = true; isUnknown = false; }
+    public async ValueTask DisposeAsync() { cameraVersion++; await Browser.StopQrAsync(); qrReference?.Dispose(); }
+}

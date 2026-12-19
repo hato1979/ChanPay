@@ -1,0 +1,29 @@
+{
+  "skills": {
+    "author-component": {
+      "commit": "39efde2d4369230af3e5f430c8c65d79e5287ea9",
+      "computedHash": "a76769dd408baa91a188a1aa1d46997a4d7ae7dc672e80fa1af41b05b5b8f980",
+      "installMode": "copy",
+      "skillPath": "plugins/dotnet-blazor/skills/author-component/SKILL.md",
+      "source": "dotnet/skills",
+      "sourceType": "github"
+    },
+    "azure-cosmos-db": {
+      "commit": "4b93b1c4f5b4e0af1b3f04d121d25c7a3931335b",
+      "computedHash": "7649bfb36a55f53ee345b006a8a31052c0ae99bbc92ee5f9a5be5538fcd8ca03",
+      "installMode": "copy",
+      "skillPath": "skills/azure-cosmos-db/SKILL.md",
+      "source": "MicrosoftDocs/Agent-Skills",
+      "sourceType": "github"
+    },
+    "dotnet-webapi": {
+      "commit": "39efde2d4369230af3e5f430c8c65d79e5287ea9",
+      "computedHash": "2aedc615b14b3027800a556a4bf0c28f28f21b09ffc7a546c3865f08a26b79b0",
+      "installMode": "copy",
+      "skillPath": "plugins/dotnet-aspnetcore/skills/dotnet-webapi/SKILL.md",
+      "source": "dotnet/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

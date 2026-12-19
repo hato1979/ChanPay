@@ -1,0 +1,33 @@
+<Project Sdk="Azure.Functions.Sdk/1.0.1">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <WebPublishPath>$(MSBuildProjectDirectory)\obj\web-publish\</WebPublishPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Azure.Functions.Worker" Version="2.52.0" />
+    <PackageReference Include="Microsoft.Azure.Functions.Worker.Extensions.Http.AspNetCore" Version="2.1.1" />
+    <InternalsVisibleTo Include="ChanPay.StaticHost.Tests" />
+  </ItemGroup>
+
+  <Target Name="PublishChanPayWebAssets" BeforeTargets="CopyFilesToOutputDirectory;ComputeFilesToPublish">
+    <MSBuild Projects="..\ChanPay.Web\ChanPay.Web.csproj" Targets="Publish"
+             Properties="Configuration=$(Configuration);PublishDir=$(WebPublishPath)" />
+    <ItemGroup>
+      <ChanPayWebAssets Include="$(WebPublishPath)wwwroot\**\*" />
+      <ResolvedFileToPublish Include="@(ChanPayWebAssets)">
+        <RelativePath>wwwroot\%(RecursiveDir)%(Filename)%(Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+    <Copy SourceFiles="@(ChanPayWebAssets)"
+          DestinationFiles="@(ChanPayWebAssets->'$(OutDir)wwwroot\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

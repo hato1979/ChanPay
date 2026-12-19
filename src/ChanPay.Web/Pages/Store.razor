@@ -1,0 +1,331 @@
+@page "/store"
+@implements IAsyncDisposable
+@inject ApiClient Api
+@inject SessionState Session
+@inject BrowserInterop Browser
+@inject NavigationManager Navigation
+
+<PageTitle>お店屋さん - ChanPay</PageTitle>
+@if (!ready)
+{
+    <p class="empty">利用情報を確認しています…</p>
+}
+else if (Session.Current is null || Session.Current.Principal.Kind != "business")
+{
+    <div class="panel"><h1>お店屋さんとして入ってください</h1><a class="primary" href="/login/store">ログイン</a></div>
+}
+else
+{
+    <section class="page-heading">
+        <div><p class="eyebrow">お店屋さん</p><h1>@(account?.Name ?? "お店")</h1><p>口座 @(Session.Current.Principal.Number) ・ @(InputValidation.FormatPoints(account?.Balance))</p></div>
+        <button class="secondary" @onclick="EndAsync">利用終了</button>
+    </section>
+    <UiStatus Message="@message" IsError="@isError" IsUnknown="@isUnknown" />
+    @if (isUnknown && pending is not null)
+    {
+        <div class="unknown-actions">
+            <p>未確定の操作：@pending.Description</p>
+            <button class="primary" disabled="@busy" @onclick="CheckPending">結果を確認</button>
+            <button class="secondary" disabled="@(busy || !pendingCanRetry)" @onclick="RetryPending">同じ操作を再試行</button>
+        </div>
+    }
+
+    <nav class="tabs" aria-label="店舗メニュー">
+        <button class="@(tab == "home" ? "active" : "")" @onclick="OpenHome">ホーム</button>
+        <button class="@(tab == "payment" ? "active" : "")" @onclick="OpenPayment">決済</button>
+        <button class="@(tab == "salary" ? "active" : "")" @onclick="OpenSalary">給与</button>
+        <button class="@(tab == "history" ? "active" : "")" @onclick="OpenHistory">履歴</button>
+    </nav>
+
+    @if (tab == "home")
+    {
+        <div class="balance-card"><span>いまの残高</span><strong>@InputValidation.FormatPoints(account?.Balance)</strong></div>
+        <div class="action-grid">
+            <button class="primary huge" @onclick="OpenPayment">QRを読んで決済</button>
+            <button class="secondary huge" @onclick="OpenSalary">給与を振り込む</button>
+        </div>
+        <section class="panel"><h2>大切な確認</h2><p>決済前・給与振込前に、支払元の名前・口座番号・ポイントを必ず見せて確認してください。</p></section>
+    }
+    else if (tab == "payment")
+    {
+        <section class="panel flow">
+            <h2>お客さんを決める</h2>
+            <video id="store-qr-video" class="qr-video" playsinline muted></video>
+            <div class="actions"><button class="primary" disabled="@(busy || cameraOn)" @onclick="StartCamera">カメラでQRを読む</button><button class="secondary" disabled="@busy" @onclick="StopCamera">カメラを止める</button></div>
+            <div class="divider">または手入力</div>
+            <label>イベントコード<input @bind="paymentEventCode" @bind:event="oninput" @bind:after="ChangedPaymentIdentityManually" autocomplete="off" /></label>
+            <label>ニックネーム<input @bind="paymentNickname" @bind:event="oninput" @bind:after="ChangedPaymentIdentityManually" autocomplete="off" /></label>
+            <button class="secondary" disabled="@busy" @onclick="FindPaymentTarget">お客さんを確認</button>
+            @if (paymentTarget is not null)
+            {
+                <div class="identified"><span>お客さん</span><strong>@paymentTarget.Name（@paymentTarget.Number）</strong></div>
+                <label>決済するポイント<input inputmode="numeric" @bind="paymentAmount" @bind:after="ChangedPayment" /></label>
+                <button class="primary" disabled="@busy" @onclick="PreparePayment">確認する</button>
+            }
+        </section>
+        @if (paymentConfirm)
+        {
+            <section class="confirm-card" aria-labelledby="payment-confirm-title">
+                <p class="eyebrow">お客さんに見せてください</p><h2 id="payment-confirm-title">決済内容の確認</h2>
+                <dl><dt>支払元</dt><dd>@paymentTarget!.Name</dd><dt>口座番号</dt><dd>@paymentTarget.Number</dd><dt>金額</dt><dd class="confirm-amount">@InputValidation.FormatPoints(paymentAmount)</dd><dt>受取先</dt><dd>@account!.Name（@account.Number）</dd></dl>
+                <div class="actions"><button class="primary large" disabled="@busy" @onclick="PayAsync">決済する</button><button class="secondary" disabled="@busy" @onclick="_ => paymentConfirm = false">もどる</button></div>
+            </section>
+        }
+        @if (paymentResult is not null)
+        {
+            <section class="success-card"><h2>決済しました</h2><p>@InputValidation.FormatPoints(paymentResult.Amount)</p><p>取引番号：@paymentResult.TransactionId</p>
+                <button class="secondary" @onclick="ReplaySound">もう一度「チャンペイ！」を再生</button>
+            </section>
+        }
+    }
+    else if (tab == "salary")
+    {
+        <section class="panel flow">
+            <h2>給与の振込先</h2>
+            <label>個人口座番号<input inputmode="numeric" maxlength="3" @bind="salary.Number" /></label>
+            <button class="secondary" disabled="@busy" @onclick="FindSalaryTarget">名前を確認</button>
+            @if (salary.Target is not null)
+            {
+                <div class="identified"><span>振込先</span><strong>@salary.Target.Name（@salary.Target.Number）</strong></div>
+                <label>給与のポイント<input inputmode="numeric" @bind="salary.Amount" /></label>
+                <button class="primary" disabled="@busy" @onclick="PrepareSalary">確認する</button>
+            }
+        </section>
+        @if (salary.Confirmed)
+        {
+            <section class="confirm-card"><p class="eyebrow">支払元を確認してください</p><h2>給与振込の確認</h2>
+                <dl><dt>支払元</dt><dd>@account!.Name</dd><dt>口座番号</dt><dd>@account.Number</dd><dt>金額</dt><dd class="confirm-amount">@InputValidation.FormatPoints(salary.Amount)</dd><dt>振込先</dt><dd>@salary.Target!.Name（@salary.Target.Number）</dd></dl>
+                <div class="actions"><button class="primary large" disabled="@busy" @onclick="SalaryAsync">振り込む</button><button class="secondary" disabled="@busy" @onclick="salary.ResetConfirmation">もどる</button></div>
+            </section>
+        }
+        @if (salaryResult is not null)
+        {
+            <section class="success-card"><h2>振り込みました</h2><p>@InputValidation.FormatPoints(salaryResult.Amount)</p><p>取引番号：@salaryResult.TransactionId</p></section>
+        }
+    }
+    else
+    {
+        <section class="panel"><h2>お店の取引履歴</h2><TransactionList Items="@history" Loading="@historyLoading" />
+            @if (nextCursor is not null) { <button class="secondary" disabled="@historyLoading" @onclick="LoadHistoryMore">さらに読み込む</button> }
+        </section>
+    }
+}
+
+@code {
+    private bool ready, busy, isError, isUnknown, cameraOn, paymentConfirm, historyLoading, pendingCanRetry = true;
+    private int cameraVersion;
+    private string? message, nextCursor;
+    private string tab = "home", paymentEventCode = "", paymentNickname = "", paymentAmount = "";
+    private readonly SalaryTransferDraft salary = new();
+    private readonly PaymentLookupGuard paymentLookup = new();
+    private AccountResponse? account;
+    private TargetResponse? paymentTarget;
+    private PaymentLookupGuard.Snapshot? paymentConfirmedIdentity;
+    private TransferResult? paymentResult, salaryResult;
+    private PendingOperation? pending;
+    private List<TransactionResponse> history = [];
+    private DotNetObjectReference<Store>? qrReference;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Session.RestoreAsync();
+        if (Session.Current?.Principal is { Kind: "business" } p && p.EventId is not null && p.Number is not null)
+            await RefreshAccount();
+        try { pending = await Api.GetPendingForCurrentAsync(); }
+        catch (InvalidOperationException) { isUnknown = true; isError = true; message = "未確定操作を端末内で確認できません。新しい操作は開始しないでください。"; }
+        if (pending is not null) { isUnknown = true; isError = true; message = "前回の操作結果が未確定です。新しい操作をせず、結果を確認してください。"; }
+        ready = true;
+    }
+
+    private async Task RefreshAccount()
+    {
+        var p = Session.Current!.Principal;
+        var result = await Api.GetAsync<AccountResponse>($"events/{p.EventId}/accounts/{p.Number}");
+        if (result.Outcome == ApiOutcome.Success) account = result.Value;
+        else SetResult(result);
+    }
+
+    private async Task OpenHome() { tab = "home"; await StopCamera(); }
+    private void OpenPayment() { tab = "payment"; paymentConfirm = false; paymentResult = null; }
+    private async Task OpenSalary() { tab = "salary"; salary.ResetConfirmation(); salaryResult = null; await StopCamera(); }
+    private async Task OpenHistory() { tab = "history"; history.Clear(); nextCursor = null; await StopCamera(); await LoadHistoryMore(); }
+
+    private async Task StartCamera()
+    {
+        var version = ++cameraVersion;
+        cameraOn = true;
+        qrReference ??= DotNetObjectReference.Create(this);
+        var error = await Browser.StartQrAsync("store-qr-video", qrReference, version);
+        if (version != cameraVersion) return;
+        if (error is not null) { cameraOn = false; SetError(error); } else message = null;
+    }
+    private async Task StopCamera() { var version = ++cameraVersion; var error = await Browser.StopQrAsync(); if (version == cameraVersion) cameraOn = false; if (error is not null) SetError(error); }
+
+    [JSInvokable]
+    public async Task OnQrScanned(string text, int version)
+    {
+        if (version != cameraVersion) return;
+        cameraVersion++;
+        cameraOn = false;
+        try
+        {
+            var identity = InputValidation.ParseQr(text);
+            ChangedPaymentIdentity();
+            paymentEventCode = identity.EventCode; paymentNickname = identity.Nickname;
+            await FindPaymentTarget();
+        }
+        catch (JsonException) { SetError("QRコードの形式を読み取れません。カードを確認するか、手入力を使ってください。"); }
+        StateHasChanged();
+    }
+    [JSInvokable] public void OnQrFailed(string error, int version) { if (version != cameraVersion) return; cameraVersion++; cameraOn = false; SetError(error); StateHasChanged(); }
+
+    private async Task FindPaymentTarget()
+    {
+        if (busy) return;
+        paymentConfirm = false; paymentTarget = null; paymentConfirmedIdentity = null;
+        if (string.IsNullOrWhiteSpace(paymentEventCode) || string.IsNullOrWhiteSpace(paymentNickname)) { SetError("イベントコードとニックネームを入力してください。"); return; }
+        var lookup = paymentLookup.Begin(paymentEventCode, paymentNickname);
+        busy = true;
+        var p = Session.Current!.Principal;
+        var result = await Api.PostAsync<TargetResponse>($"events/{p.EventId}/payment-target", new PaymentTargetRequest(lookup.EventCode, lookup.Nickname));
+        busy = false;
+        if (!paymentLookup.IsCurrent(lookup, paymentEventCode, paymentNickname)) return;
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null) { paymentTarget = result.Value; SetMessage("お客さんを確認しました。金額を入力してください。"); } else SetResult(result);
+    }
+
+    private void ChangedPayment() { paymentConfirm = false; paymentConfirmedIdentity = null; }
+    private void ChangedPaymentIdentity() { paymentLookup.ChangeInput(); paymentTarget = null; paymentConfirm = false; paymentConfirmedIdentity = null; paymentResult = null; }
+    private async Task ChangedPaymentIdentityManually() { ChangedPaymentIdentity(); if (cameraOn) await StopCamera(); }
+    private void PreparePayment()
+    {
+        if (!InputValidation.IsPositiveAmount(paymentAmount)) SetError("金額は1以上の整数で入力してください。");
+        else if (paymentTarget is not null && paymentLookup.TrySnapshotCurrent(paymentEventCode, paymentNickname, out var snapshot))
+        { paymentConfirm = true; paymentConfirmedIdentity = snapshot; message = null; }
+        else SetError("入力が変わりました。お客さんをもう一度確認してください。");
+    }
+    private async Task PayAsync()
+    {
+        if (!paymentConfirm || paymentTarget is null || paymentConfirmedIdentity is null ||
+            !paymentLookup.IsCurrent(paymentConfirmedIdentity, paymentEventCode, paymentNickname))
+        { paymentConfirm = false; paymentConfirmedIdentity = null; SetError("入力が変わりました。お客さんをもう一度確認してください。"); return; }
+        var confirmedIdentity = paymentConfirmedIdentity;
+        busy = true; paymentConfirm = false; isUnknown = false; isError = false;
+        var p = Session.Current!.Principal;
+        var result = await Api.MutateAsync<TransferResult>($"events/{p.EventId}/payments", new PaymentRequest(confirmedIdentity.EventCode, confirmedIdentity.Nickname, paymentAmount), $"{paymentTarget.Name}（{paymentTarget.Number}）から {paymentAmount} ポイントを決済");
+        busy = false; pending = await Api.GetPendingForCurrentAsync();
+        SetResult(result);
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null)
+        { paymentResult = result.Value; await RefreshAccount(); var audioError = await Browser.PlaySuccessAsync(); if (audioError is not null) SetError(audioError); }
+    }
+
+    private async Task FindSalaryTarget()
+    {
+        salary.ClearTarget();
+        if (!InputValidation.IsAccountNumber(salary.Number)) { SetError("口座番号は3桁で入力してください。"); return; }
+        busy = true;
+        var p = Session.Current!.Principal;
+        var result = await Api.GetAsync<TargetResponse>($"events/{p.EventId}/salary-target/{salary.Number}");
+        busy = false;
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null) { salary.SetTarget(result.Value); SetMessage("振込先を確認しました。"); } else { SetResult(result); }
+    }
+    private void PrepareSalary() { if (!salary.TryConfirm()) SetError("振込先を確認し、金額は1以上の整数で入力してください。"); else message = null; }
+    private async Task SalaryAsync()
+    {
+        if (!salary.CanSubmit) return;
+        busy = true; salary.ResetConfirmation();
+        var p = Session.Current!.Principal;
+        var result = await Api.MutateAsync<TransferResult>($"events/{p.EventId}/salaries", new SalaryRequest(salary.Number, salary.Amount), $"{account?.Name}（{account?.Number}）から {salary.Amount} ポイントを振り込む");
+        busy = false; pending = await Api.GetPendingForCurrentAsync(); SetResult(result);
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null) { salaryResult = result.Value; await RefreshAccount(); }
+    }
+
+    private async Task LoadHistoryMore()
+    {
+        historyLoading = true;
+        var p = Session.Current!.Principal;
+        var result = await Api.GetPageAsync<TransactionResponse>($"events/{p.EventId}/accounts/{p.Number}/transactions", nextCursor);
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null) { history.AddRange(result.Value.Items); nextCursor = result.Value.NextCursor; message = null; }
+        else SetResult(result);
+        historyLoading = false;
+    }
+
+    private async Task CheckPending()
+    {
+        if (pending is null) return;
+        busy = true;
+        var completedPath = pending.Path;
+        var result = await CheckTransferOperation();
+        busy = false; pending = await Api.GetPendingForCurrentAsync(); SetResult(result);
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null)
+        {
+            if (completedPath.EndsWith("payments", StringComparison.Ordinal)) { paymentResult = result.Value; var audioError = await Browser.PlaySuccessAsync(); if (audioError is not null) SetError(audioError); }
+            else salaryResult = result.Value;
+            await RefreshAccount();
+        }
+    }
+    private Task<ApiResult<TransferResult>> CheckTransferOperation() => Api.CheckOperationAsync<TransferResult>(pending!.Key);
+    private async Task RetryPending()
+    {
+        var completedPath = pending!.Path;
+        busy = true; var result = await Api.RetryPendingAsync<TransferResult>(); busy = false; pending = await Api.GetPendingForCurrentAsync(); SetResult(result);
+        if (result.Outcome == ApiOutcome.Success && result.Value is not null)
+        {
+            if (completedPath.EndsWith("payments", StringComparison.Ordinal)) { paymentResult = result.Value; var audioError = await Browser.PlaySuccessAsync(); if (audioError is not null) SetError(audioError); }
+            else salaryResult = result.Value;
+            await RefreshAccount();
+        }
+    }
+    private async Task ReplaySound() { var error = await Browser.PlaySuccessAsync(); if (error is not null) SetError(error); }
+    private async Task EndAsync()
+    {
+        if (pending is not null) { SetError("未確定の操作があります。結果を確認してから終了してください。"); return; }
+        cameraVersion++;
+        var cameraError = await Browser.StopQrAsync();
+        if (cameraError is not null) { SetError(cameraError); return; }
+        cameraOn = false;
+        await Api.DeleteSessionAsync();
+        Navigation.NavigateTo("/");
+    }
+
+    private void SetResult<T>(ApiResult<T> result)
+    {
+        pendingCanRetry = result.CanRetry;
+        if (result.Outcome == ApiOutcome.Success) { message = "操作が完了しました。"; isError = false; isUnknown = false; }
+        else { message = result.Message; isError = true; isUnknown = result.Outcome == ApiOutcome.Unknown; }
+    }
+    private void SetError(string value) { message = value; isError = true; isUnknown = false; }
+    private void SetMessage(string value) { message = value; isError = false; isUnknown = false; }
+
+    public sealed class PaymentLookupGuard
+    {
+        private int revision;
+        private Snapshot? latest;
+
+        public sealed record Snapshot(int Revision, string EventCode, string Nickname);
+
+        public Snapshot Begin(string eventCode, string nickname)
+        {
+            latest = new Snapshot(++revision, eventCode.Trim(), nickname.Trim());
+            return latest;
+        }
+
+        public void ChangeInput() { revision++; latest = null; }
+
+        public bool IsCurrent(Snapshot snapshot, string eventCode, string nickname) =>
+            latest == snapshot && latest.Revision == snapshot.Revision &&
+            snapshot.EventCode == eventCode.Trim() && snapshot.Nickname == nickname.Trim();
+
+        public bool TrySnapshotCurrent(string eventCode, string nickname, out Snapshot snapshot)
+        {
+            if (latest is not null && latest.EventCode == eventCode.Trim() && latest.Nickname == nickname.Trim())
+            {
+                snapshot = latest;
+                return true;
+            }
+            snapshot = null!;
+            return false;
+        }
+    }
+
+    public async ValueTask DisposeAsync() { cameraVersion++; await Browser.StopQrAsync(); qrReference?.Dispose(); }
+}

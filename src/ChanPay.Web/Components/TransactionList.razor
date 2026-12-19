@@ -1,0 +1,32 @@
+@using ChanPay.Web.Models
+@using ChanPay.Web.Services
+
+@if (Items.Count == 0 && !Loading)
+{
+    <p class="empty">取引履歴はまだありません。</p>
+}
+else
+{
+    <div class="transaction-list">
+        @foreach (var item in Items)
+        {
+            <article class="transaction-row">
+                <div><strong>@InputValidation.TransactionName(item.Kind)</strong><small>@FormatDate(item.OccurredAt)</small></div>
+                <div class="transaction-partner">
+                    @if (item.Source is not null) { <span>支払元：@item.Source.Name（@item.Source.Number）</span> }
+                    @if (item.Destination is not null) { <span>受取先：@item.Destination.Name（@item.Destination.Number）</span> }
+                    @if (item.OriginalTransactionId is not null) { <span>元取引：@item.OriginalTransactionId</span> }
+                </div>
+                <strong class="amount">@InputValidation.FormatPoints(item.Amount)</strong>
+                @if (item.Reversed) { <span class="tag warning">取消済み</span> }
+            </article>
+        }
+    </div>
+}
+@if (Loading) { <p class="empty" aria-live="polite">履歴を読み込んでいます…</p> }
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<TransactionResponse> Items { get; set; } = [];
+    [Parameter] public bool Loading { get; set; }
+    private static string FormatDate(string value) => DateTime.TryParse(value, out var date) ? date.ToLocalTime().ToString("yyyy/MM/dd HH:mm") : value;
+}

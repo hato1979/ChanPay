@@ -1,0 +1,20 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ChanPay.Application/ChanPay.Application.csproj" />
+    <Project Path="src/ChanPay.Cards/ChanPay.Cards.csproj" />
+    <Project Path="src/ChanPay.Api/ChanPay.Api.csproj" />
+    <Project Path="src/ChanPay.Domain/ChanPay.Domain.csproj" />
+    <Project Path="src/ChanPay.Persistence/ChanPay.Persistence.csproj" />
+    <Project Path="src/ChanPay.StaticHost/ChanPay.StaticHost.csproj" />
+    <Project Path="src/ChanPay.Web/ChanPay.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ChanPay.Api.Tests/ChanPay.Api.Tests.csproj" />
+    <Project Path="tests/ChanPay.Application.Tests/ChanPay.Application.Tests.csproj" />
+    <Project Path="tests/ChanPay.Cards.Tests/ChanPay.Cards.Tests.csproj" />
+    <Project Path="tests/ChanPay.Persistence.Tests/ChanPay.Persistence.Tests.csproj" />
+    <Project Path="tests/ChanPay.Domain.Tests/ChanPay.Domain.Tests.csproj" />
+    <Project Path="tests/ChanPay.Web.Tests/ChanPay.Web.Tests.csproj" />
+    <Project Path="tests/ChanPay.StaticHost.Tests/ChanPay.StaticHost.Tests.csproj" />
+  </Folder>
+</Solution>
